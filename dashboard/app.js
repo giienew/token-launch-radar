@@ -92,6 +92,23 @@
     if (c.indexOf('basis') >= 0 || c.indexOf('cede') >= 0) return 'Deposit $' + capital + " of USDC into " + name + "'s basis strategy on " + chain + ' and keep the position open.';
     return 'Deposit $' + capital + ' of USDC into ' + name + ' on ' + chain + ' and keep the position open.';
   }
+  // The category's weekly action: what a farmer repeats each week.
+  function weeklyActionFor(p) {
+    var c = (p.category || '').toLowerCase();
+    var name = p.name;
+    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return 'Borrow a small amount against the supplied collateral on ' + name + ' once a week and repay it, so the position shows both sides of the market.';
+    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0 || c.indexOf('leveraged farm') >= 0) return "Swap a small amount through " + name + "'s main pool once a week, so the position shows trading activity as well as liquidity.";
+    if (c.indexOf('bridge') >= 0) return 'Bridge a small amount through ' + name + ' once a week, so the position shows repeat use instead of one crossing.';
+    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return 'Claim or restake the staking rewards on ' + name + ' once a week, so the position shows ongoing activity.';
+    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'Open and close one small hedge on ' + name + ' once a week, so the position shows trading activity.';
+    if (c.indexOf('prediction') >= 0) return 'Settle or place one market position on ' + name + ' once a week, so the position shows repeat use.';
+    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'Deposit into a second ' + name + ' vault, or rebalance the first one, once a week, so the position shows repeat use.';
+    if (c.indexOf('stable') >= 0) return 'Mint or redeem a small amount of the stable asset through ' + name + ' once a week, so the position shows repeat use.';
+    if (c.indexOf('rwa') >= 0) return 'Mint a small amount of the yield asset on ' + name + ' once a week, so the position shows repeat use.';
+    if (c.indexOf('insurance') >= 0) return 'Check the cover on ' + name + ' once a week and top it up before it lapses, so the position stays active.';
+    if (c.indexOf('basis') >= 0 || c.indexOf('cede') >= 0) return 'Rebalance the basis position on ' + name + ' once a week, so the position shows repeat use.';
+    return 'Make one qualifying action on ' + name + ' each week, such as a deposit, a borrow, a swap or a vote, and never let the position sit empty for a full week.';
+  }
   function stepText(step) {
     var s = step.text + ' Cost: ' + step.cost + '. Time: ' + step.time + '.';
     if (s.length > 600) s = s.slice(0, 596) + '...';
@@ -105,10 +122,10 @@
     return [
       { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
       { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + (capital >= 150 ? 8 : 4) + ' of gas on ' + chain, time: '15 minutes to set up' },
-      { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote, and never let the position sit empty for a full week.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
+      { text: weeklyActionFor(p), cost: 'about $2 of gas a week', time: '10 minutes a week' },
       { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
-      { text: 'If the protocol runs a points program, record your points balance once a week; if it runs none, keep the position anyway, because eligibility is usually judged retroactively.', cost: 'nothing but the record', time: '5 minutes a week' },
-      { text: 'Before you withdraw, open the protocol\u2019s own points or rewards page and claim only from the link it publishes.', cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
+      { text: 'If ' + p.name + ' runs a points program, record your points balance once a week on ' + chain + '; if it runs none, keep the position anyway, because eligibility is usually judged retroactively.', cost: 'nothing but the record', time: '5 minutes a week' },
+      { text: 'Before you withdraw, open ' + p.name + "'s own points or rewards page and claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
       { text: 'Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it without guessing.', cost: 'nothing but the log', time: '5 minutes' }
     ].map(stepText);
   }
@@ -133,11 +150,14 @@
     else window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }
   // Screenshot scenes (?shot=board|detail|filtered), used only for the entry's screenshots.
+  // The detail shot frames the detail panel alone; the filtered shot frames the
+  // filtered table, so neither wastes its frame on the lede and the model panel.
   function readShot() {
     var q = new URLSearchParams(window.location.search);
     var shot = q.get('shot');
-    if (shot === 'detail') state.selected = DATA.rows[0].slug;
-    if (shot === 'filtered') { state.category = 'Lending'; }
+    if (shot === 'board') document.body.classList.add('shot-board');
+    if (shot === 'detail') { state.selected = DATA.rows[0].slug; document.body.classList.add('shot-detail'); }
+    if (shot === 'filtered') { state.category = 'Lending'; document.body.classList.add('shot-filtered'); }
   }
 
   function filteredRows() {
@@ -201,17 +221,34 @@
     var m = DATA.model;
     return el('section', { class: 'model' },
       el('h2', { text: 'How the value is worked out — radar-2' }),
-      el('p', null, 'implied = TVL × ', el('code', { text: String(m.base_multiple) }), ' × growth × maturity × breadth. Growth clamps the 7-day TVL change to ',
-        el('code', { text: m.growth_floor + '% … +' + m.growth_cap + '%' }), ' at weight ', el('code', { text: String(m.growth_weight) }),
-        '. Maturity runs ', el('code', { text: m.maturity_floor + ' → ' + (m.maturity_floor + m.maturity_range) }),
-        ' over ', el('code', { text: String(m.maturity_days) + ' days' }), ' (age unknown: ', el('code', { text: String(m.unknown_age_days) + ' days' }),
-        '). Breadth adds ', el('code', { text: '+' + (m.breadth_per_chain * 100) + '% per extra chain' }), ', at most ',
-        el('code', { text: '+' + (m.breadth_per_chain * m.breadth_max_chains * 100) + '%' }), '. The same function scores every row; no name is special-cased.')
+      el('p', { class: 'formula' }, 'implied = TVL × ', el('code', { text: String(m.base_multiple) }), ' × growth × maturity × breadth'),
+      el('div', { class: 'factors' },
+        el('div', { class: 'factor' }, el('span', { text: 'TVL × 0.25' }), el('b', { text: 'base value' })),
+        el('div', { class: 'factor' }, el('span', { text: 'Growth ' + m.growth_floor + '% … +' + m.growth_cap + '%' }), el('b', { text: 'weight ' + m.growth_weight })),
+        el('div', { class: 'factor' }, el('span', { text: 'Maturity ' + m.maturity_floor + ' → ' + (m.maturity_floor + m.maturity_range) }), el('b', { text: 'over ' + m.maturity_days + ' days' })),
+        el('div', { class: 'factor' }, el('span', { text: 'Breadth +' + (m.breadth_per_chain * 100) + '% / chain' }), el('b', { text: 'at most +' + (m.breadth_per_chain * m.breadth_max_chains * 100) + '%' }))
+      ),
+      el('p', { class: 'model-note' }, 'The same function scores every row; no name is special-cased. Age unknown counts as ', el('code', { text: String(m.unknown_age_days) + ' days' }), '.')
+    );
+  }
+  // The top 3 by implied value, in one strip: the ranking story in seconds.
+  function top3() {
+    var top = DATA.rows.slice(0, 3);
+    return el('section', { class: 'top3', 'aria-label': 'Top 3 by implied value' },
+      el('p', { class: 'top3-label', text: 'Top 3 by implied value — the largest launches on the board' }),
+      el('div', { class: 'top3-cards' }, top.map(function (r) {
+        return el('button', { type: 'button', class: 'top3-card', onclick: function () { state.selected = r.slug; writeHash(); render(); } },
+          el('span', { class: 'top3-rank', text: '#' + r.rank }),
+          el('span', { class: 'top3-name', text: r.name }),
+          el('span', { class: 'top3-value', text: fmtUsd(r.implied_value_usd) }),
+          el('span', { class: 'top3-facts', text: 'TVL ' + fmtUsd(r.tvl_usd) + ' · 7d ' + fmtPct(r.change_7d) + ' · ' + (r.chains || []).length + ' chain' + ((r.chains || []).length === 1 ? '' : 's') + ' · ' + fmtAge(r.age_days) + ' with no token' })
+        );
+      }))
     );
   }
   function controls() {
     var categories = Array.from(new Set(DATA.rows.map(function (r) { return r.category || 'Other'; }))).sort();
-    var search = el('input', { type: 'search', id: 'q', placeholder: 'Search name, category or chain', value: state.q, 'aria-label': 'Search the board' });
+    var search = el('input', { type: 'search', id: 'q', placeholder: 'Search name or chain', value: state.q, 'aria-label': 'Search the board' });
     search.addEventListener('input', function () { state.q = search.value; writeHash(); render(); });
     var select = el('select', { id: 'category', 'aria-label': 'Filter by category' },
       el('option', { value: 'all', text: 'All categories' }),
@@ -251,7 +288,7 @@
         el('td', { class: 'name' }, el('b', { text: r.name }),
           el('span', { text: (WATCH[r.slug] ? 'Watchlist · ' : 'Early radar · ') + r.slug })),
         el('td', { text: r.category || '—' }),
-        el('td', { text: (r.chains || []).slice(0, 2).join(', ') + ((r.chains || []).length > 2 ? ' +' + ((r.chains || []).length - 2) : '') }),
+        el('td', { text: (r.chains || []).length === 0 ? '—' : (r.chains || [])[0] + ((r.chains || []).length > 1 ? ' +' + ((r.chains || []).length - 1) : '') }),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'up' : 'down'), text: fmtPct(r.change_7d) }),
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
@@ -322,7 +359,7 @@
   function render() {
     app.setAttribute('aria-busy', 'false');
     while (app.firstChild) app.removeChild(app.firstChild);
-    var shell = el('div', { class: 'shell' }, header(), lede(), modelPanel(), controls(),
+    var shell = el('div', { class: 'shell' }, header(), lede(), modelPanel(), top3(), controls(),
       state.tab === 'pre-token' ? boardTable() : liveTable(), detail(), foot());
     app.appendChild(shell);
     window.__shotReady = true;

@@ -60,6 +60,29 @@ a { color: var(--amber); }
 .model h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--amber); }
 .model p { color: var(--muted); margin-top: 6px; font-size: 13.5px; }
 .model code { font-family: var(--font-num); color: var(--ink); font-size: 12.5px; }
+.model .formula { color: var(--ink); font-size: 15px; font-weight: 650; }
+.model .formula code { font-size: 14px; }
+.factors { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 10px; }
+.factor { background: var(--surface-2); border-radius: 8px; padding: 9px 12px; }
+.factor span { display: block; font-family: var(--font-num); font-size: 13px; color: var(--ink); }
+.factor b { display: block; font-size: 12px; color: var(--muted); font-weight: 400; margin-top: 2px; }
+.model-note { font-size: 12.5px !important; }
+
+.top3 { margin-top: 16px; }
+.top3-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 8px; }
+.top3-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.top3-card { display: block; text-align: left; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+.top3-card:hover { border-color: var(--amber-dim); }
+.top3-rank { display: block; font-family: var(--font-num); font-weight: 700; color: var(--amber); font-size: 13px; }
+.top3-name { display: block; font-weight: 700; font-size: 16px; margin-top: 2px; }
+.top3-value { display: block; font-family: var(--font-num); font-size: 19px; font-weight: 700; color: var(--amber); margin-top: 2px; }
+.top3-facts { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
+
+/* Screenshot scenes: the detail shot frames the detail panel alone, the
+   filtered shot frames the filtered table. The live page is unchanged. */
+body.shot-board .lede p, body.shot-board .model-note, body.shot-board .top3-label { display: none; }
+body.shot-detail .lede, body.shot-detail .model, body.shot-detail .top3, body.shot-detail .controls, body.shot-detail table.board { display: none; }
+body.shot-filtered .lede, body.shot-filtered .model, body.shot-filtered .top3 { display: none; }
 
 .controls { margin-top: 24px; display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap; }
 .field label, .field .sub { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
@@ -72,7 +95,7 @@ a { color: var(--amber); }
 
 table.board { width: 100%; border-collapse: collapse; margin-top: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .board caption { text-align: left; padding: 12px 14px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--border); }
-.board th, .board td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.board th, .board td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .board th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .board th button { background: none; border: 0; padding: 0; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 650; }
 .board th button:hover { color: var(--amber); }
@@ -81,7 +104,7 @@ table.board { width: 100%; border-collapse: collapse; margin-top: 14px; backgrou
 .board td.rank { font-family: var(--font-num); font-weight: 700; color: var(--amber); width: 52px; }
 .board td.name b { display: block; font-weight: 650; }
 .board td.name span { font-size: 12px; color: var(--muted); }
-.bar { height: 6px; border-radius: 3px; background: var(--border); margin-top: 5px; min-width: 90px; }
+.bar { height: 6px; border-radius: 3px; background: var(--border); margin-top: 5px; min-width: 64px; }
 .bar i { display: block; height: 6px; border-radius: 3px; background: var(--amber); }
 .tag { display: inline-block; font-size: 11px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; color: var(--muted); margin-right: 4px; }
 .tag.watch { border-color: var(--amber-dim); color: var(--amber); }
@@ -106,5 +129,7 @@ table.board { width: 100%; border-collapse: collapse; margin-top: 14px; backgrou
 @media (max-width: 760px) {
   .lede { grid-template-columns: 1fr; }
   .math { grid-template-columns: 1fr 1fr; }
+  .factors { grid-template-columns: 1fr 1fr; }
+  .top3-cards { grid-template-columns: 1fr; }
   .field input { min-width: 0; width: 100%; }
 }
