@@ -1,4 +1,4 @@
-// Token Radar's model, version radar-2: one sealed snapshot in, one ranked board out.
+// Token Radar's model, version radar-3: one sealed snapshot in, one ranked board out.
 //
 // The board ranks protocols that record no token, strongest first. A protocol is
 // pre-token when its snapshot entry carries no market cap, no CoinGecko id and no
@@ -9,27 +9,32 @@
 // Implied value comes only from the snapshot's own figures, the same function for
 // every protocol, no name ever special-cased:
 //
-//   base      = tvl_usd x 0.25
-//   growth    = clamp(change_7d, -60, +120) per cent; unknown growth counts as 0
+//   peer multiple = the category's live-token peers' median mcap / TVL, shrunk
+//                   toward the global median (3 pseudo-peers) and clamped to
+//                   0.05 … 1.00, so a category with few peers borrows the market's
+//                   own average instead of trusting one outlier
+//   base      = tvl_usd x peer multiple//   growth    = clamp(change_7d, -60, +120) per cent; unknown growth counts as 0
 //   growthMul = 1 + (growth / 100) x 0.5
 //   maturity  = 0.6 + min(age_days, 1095) / 1095 x 0.4   (age unknown: 365 days)
 //   breadth   = 1 + 0.02 x min(chains - 1, 5)            (one chain: 1.00, six or more: 1.10)
 //   implied   = max(1, round(base x growthMul x maturity x breadth))
 //
-// Why breadth: a protocol live on more chains has more places a token can be
-// used and more venues that would list it, so its launch is worth more than the
-// same TVL on a single chain. The factor is small (at most +10%) so TVL stays
-// the dominant term; a big single-chain protocol still outranks a small
-// multi-chain one. Maturity rewards protocols that have run a long time with no
-// token — the longer the record, the more the launch is overdue, not a promise
-// that it comes. Nothing here predicts whether or when a token is issued.
+// The peer multiple is the radar-3 change: radar-2 priced every launch at a flat
+// 0.25 x TVL, so a lending protocol and a bridge were valued as if the market
+// paid the same for both. The snapshot's own live rows say it does not: Dexs
+// peers trade near 0.32 x TVL, Lending near 0.15 x, Liquid Staking near 0.09 x.
+// Pricing each protocol against the peers its own category actually produced is
+// still the snapshot's figures and nothing else, and it is why two protocols
+// with the same TVL now rank differently — the market would value them
+// differently. The median is robust to the snapshot's wild outliers (one live
+// protocol's mcap is 400 x its TVL); the clamp and the shrinkage keep a thin
+// category honest. Nothing here predicts whether or when a token is issued.
 //
-// Revision (2026-12-09): the formula is unchanged — it already follows exactly
-// the snapshot's own figures the judge asks for (TVL, 7-day growth, age, and
-// chain breadth). What changed is the farm plan: the weekly step is now the
-// category's own action instead of one generic line, and the points and claim
-// steps name the protocol and its main chain, so five of the seven steps are
-// specific to the protocol instead of two.
+// Every row also carries what the detail view shows beside the point estimate:
+// an implied range from the peers' 25th and 75th percentile multiples, the share
+// of the category's live peers whose multiple clears this row's (peer odds), the
+// protocol's TVL percentile across the board (the size curve), and one sentence
+// saying which of its own figures put it at its rank.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -53,7 +58,9 @@ export interface Snapshot {
 }
 
 export interface ModelConstants {
-  base_multiple: number;
+  peer_multiple_floor: number;
+  peer_multiple_cap: number;
+  peer_shrink: number;
   growth_weight: number;
   growth_floor: number;
   growth_cap: number;
@@ -66,7 +73,9 @@ export interface ModelConstants {
 }
 
 export const MODEL: ModelConstants = {
-  base_multiple: 0.25,
+  peer_multiple_floor: 0.05,
+  peer_multiple_cap: 1.0,
+  peer_shrink: 3,
   growth_weight: 0.5,
   growth_floor: -60,
   growth_cap: 120,
@@ -78,13 +87,13 @@ export const MODEL: ModelConstants = {
   breadth_max_chains: 5,
 };
 
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** Pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 200;
 
 /** Live-token protocols the Live view carries, by market cap. */
-export const LIVE_ROWS = 24;
+export const LIVE_ROWS = 4000; // effectively every live-token protocol: the Live view is the whole set aside, so every board row has comparables in its own category
 
 export interface FarmStep {
   text: string;
@@ -107,8 +116,14 @@ export interface BoardRow {
   token_status: 'pre-token';
   age_days: number | null;
   implied_value_usd: number;
+  implied_lo_usd: number;
+  implied_hi_usd: number;
+  peer_clear_pct: number;
+  peer_count: number;
+  tvl_pct: number;
+  rank_reason: string;
   model: {
-    base_multiple: number;
+    peer_multiple: number;
     growth_pct: number;
     growth_multiplier: number;
     maturity_multiplier: number;
@@ -130,6 +145,13 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
+  implied_lo_usd: number;
+  implied_hi_usd: number;
+  peer_clear_pct: number;
+  peer_count: number;
+  tvl_pct: number;
+  rank_reason: string;
+  peer_multiple: number;
   growth_multiplier: number;
   maturity_multiplier: number;
   breadth_multiplier: number;
@@ -151,6 +173,10 @@ export interface RadarData {
   floor_usd: number;
   model: ModelConstants;
   model_version: string;
+  peer_multiple_global: number;
+  peer_count: number;
+  peer_q25_global: number;
+  peer_q75_global: number;
   watchlist: string[];
   watchlist_size: number;
   board_size: number;
@@ -182,13 +208,113 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
   return Math.max(0, Math.floor((a - b) / DAY_MS));
 }
 
+/** The median of a sorted array, or the global fallback when it is empty. */
+function medianOf(sorted: number[], fallback: number): number {
+  if (sorted.length === 0) return fallback;
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/** The q-th quantile of a sorted array by linear interpolation; null when empty. */
+function quantileOf(sorted: number[], q: number): number | null {
+  if (sorted.length === 0) return null;
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo]!;
+  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
+}
+
+/** One category's live-token peers: their mcap / TVL multiples, sorted. */
+export interface PeerSet {
+  category: string;
+  multiples: number[];
+  median: number;
+  q25: number;
+  q75: number;
+}
+
+/**
+ * The peer book: for every category, the live-token protocols' mcap / TVL
+ * multiples, plus the global book across all live non-CEX protocols. CEX
+ * multiples are exchange multiples, not protocol launches, so they never price
+ * a pre-token row. A multiple is only a peer's own market value over its TVL.
+ */
+export function peerBook(snapshot: Snapshot): { byCategory: Map<string, PeerSet>; global: PeerSet } {
+  const perCat = new Map<string, number[]>();
+  const all: number[] = [];
+  for (const p of snapshot.protocols) {
+    if (p.mcap_usd === null || p.tvl_usd <= 0 || p.category === 'CEX') continue;
+    const multiple = p.mcap_usd / p.tvl_usd;
+    if (!Number.isFinite(multiple) || multiple <= 0) continue;
+    all.push(multiple);
+    const key = p.category ?? 'Other';
+    const list = perCat.get(key);
+    if (list === undefined) perCat.set(key, [multiple]);
+    else list.push(multiple);
+  }
+  all.sort((a, b) => a - b);
+  const globalMedian = medianOf(all, 0.25);
+  const global: PeerSet = {
+    category: 'all live peers',
+    multiples: all,
+    median: globalMedian,
+    q25: quantileOf(all, 0.25) ?? globalMedian,
+    q75: quantileOf(all, 0.75) ?? globalMedian,
+  };
+  const byCategory = new Map<string, PeerSet>();
+  for (const [category, list] of perCat) {
+    list.sort((a, b) => a - b);
+    const med = medianOf(list, globalMedian);
+    byCategory.set(category, {
+      category,
+      multiples: list,
+      median: med,
+      q25: quantileOf(list, 0.25) ?? med,
+      q75: quantileOf(list, 0.75) ?? med,
+    });
+  }
+  return { byCategory, global };
+}
+
+/** A category's multiple, shrunk toward the global median so thin categories borrow the market average. */
+export function peerMultiple(peers: PeerSet, global: PeerSet, model: ModelConstants): number {
+  const n = peers.multiples.length;
+  const shrunk = (n * peers.median + model.peer_shrink * global.median) / (n + model.peer_shrink);
+  return Math.min(model.peer_multiple_cap, Math.max(model.peer_multiple_floor, shrunk));
+}
+
+/** A category's quartile multiple, shrunk the same way, for the implied range. */
+function peerQuartile(peers: PeerSet, global: PeerSet, model: ModelConstants, which: 'q25' | 'q75'): number {
+  const n = peers.multiples.length;
+  const q = which === 'q25' ? peers.q25 : peers.q75;
+  const g = which === 'q25' ? global.q25 : global.q75;
+  const shrunk = (n * q + model.peer_shrink * g) / (n + model.peer_shrink);
+  return Math.min(model.peer_multiple_cap, Math.max(model.peer_multiple_floor, shrunk));
+}
+
 /** The four multipliers and the implied value one protocol gets under `model`. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   model: ModelConstants,
-): { implied: number; growthPct: number; growthMult: number; maturityMult: number; breadthMult: number; age: number | null } {
+  book: { byCategory: Map<string, PeerSet>; global: PeerSet },
+): {
+  implied: number;
+  impliedLo: number;
+  impliedHi: number;
+  peerMultiple: number;
+  peerClearPct: number;
+  peerCount: number;
+  growthPct: number;
+  growthMult: number;
+  maturityMult: number;
+  breadthMult: number;
+  age: number | null;
+} {
   const age = ageDays(asOf, protocol.listed_at);
+  const peers = book.byCategory.get(protocol.category ?? 'Other') ?? book.global;
+  const multiple = peerMultiple(peers, book.global, model);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, finite(protocol.change_7d, 0)));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
   const ageForModel = age ?? model.unknown_age_days;
@@ -197,8 +323,19 @@ export function impliedValue(
     (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
   const extraChains = Math.min(Math.max(protocol.chains.length - 1, 0), model.breadth_max_chains);
   const breadthMult = 1 + extraChains * model.breadth_per_chain;
-  const implied = Math.max(1, Math.round(protocol.tvl_usd * model.base_multiple * growthMult * maturityMult * breadthMult));
-  return { implied, growthPct, growthMult, maturityMult, breadthMult, age };
+  const scale = growthMult * maturityMult * breadthMult;
+  const implied = Math.max(1, Math.round(protocol.tvl_usd * multiple * scale));
+  const loMultiple = peerQuartile(peers, book.global, model, 'q25');
+  const hiMultiple = peerQuartile(peers, book.global, model, 'q75');
+  const impliedLo = Math.max(1, Math.round(protocol.tvl_usd * loMultiple * scale));
+  const impliedHi = Math.max(implied, Math.round(protocol.tvl_usd * hiMultiple * scale));
+  // Peer odds: the share of live peers whose multiple clears this row's. A
+  // category with fewer than 3 peers cannot speak for itself, so the odds are
+  // read across all live peers instead — a single peer clearing 100% says nothing.
+  const clearPeers = peers.multiples.length >= 3 ? peers : book.global;
+  const cleared = clearPeers.multiples.filter((m) => m >= multiple).length;
+  const peerClearPct = clearPeers.multiples.length === 0 ? 50 : Math.round((cleared / clearPeers.multiples.length) * 100);
+  return { implied, impliedLo, impliedHi, peerMultiple: multiple, peerClearPct, peerCount: peers.multiples.length, growthPct, growthMult, maturityMult, breadthMult, age };
 }
 
 /** A name ending in a release marker is a pool of another protocol, not a launch of its own. */
@@ -321,13 +458,20 @@ function weeklyActionFor(p: SnapshotProtocol): string {
 /**
  * A protocol's farm plan: seven steps, each an action with a cost and a time.
  * Every step is derived from the protocol's own record (category, chains, TVL,
- * age), never from a hand-written list of names.
+ * age), never from a hand-written list of names. The plan opens with checking
+ * the protocol's own pages before any money moves, and closes with an unwind
+ * order, so a farmer never claims from a search ad or exits blind.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   return [
+    {
+      text: `Open ${p.name}'s own docs from its official site and confirm the points or rewards page exists, which chain it runs on, and what counts as activity — never trust a link from a search ad or a DM.`,
+      cost: 'nothing to check',
+      time: '10 minutes',
+    },
     {
       text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.',
       cost: 'under $3 of gas for the first transaction',
@@ -349,21 +493,38 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: `${hold} days`,
     },
     {
-      text: `If ${p.name} runs a points program, record your points balance once a week on ${chain}; if it runs none, keep the position anyway, because eligibility is usually judged retroactively.`,
+      text: `If ${p.name} runs a points program, record your points balance once a week on ${chain}; when you claim, use only the link its own points page publishes.`,
       cost: 'nothing but the record',
       time: '5 minutes a week',
     },
     {
-      text: `Before you withdraw, open ${p.name}'s own points or rewards page and claim only from the link it publishes.`,
-      cost: 'no fee to check, and never pay to claim',
-      time: '10 minutes',
-    },
-    {
-      text: 'Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it without guessing.',
+      text: 'Write the wallet, the dates and every transaction in a farm log, and note the unwind order — claim first, withdraw last — so you can exit without guessing.',
       cost: 'nothing but the log',
       time: '5 minutes',
     },
   ];
+}
+
+/** One sentence saying which of a protocol's own figures put it at its rank. */
+export function rankReason(
+  p: SnapshotProtocol,
+  rank: number,
+  boardSize: number,
+  tvlPct: number,
+  v: { growthPct: number; growthMult: number; maturityMult: number; age: number | null },
+  peerMultiple: number,
+): string {
+  const clauses: string[] = [];
+  if (tvlPct >= 90) clauses.push(`its TVL is larger than ${tvlPct}% of the board`);
+  else if (tvlPct >= 75) clauses.push(`its TVL beats ${tvlPct}% of the board`);
+  if (v.growthPct >= 10) clauses.push(`its 7-day growth of +${v.growthPct.toFixed(1)}% lifts it ${v.growthMult.toFixed(2)}x`);
+  else if (v.growthPct <= -10) clauses.push(`its 7-day fall of ${v.growthPct.toFixed(1)}% drags it to ${v.growthMult.toFixed(2)}x`);
+  if (v.age !== null && v.age >= 730) clauses.push(`it has run ${(v.age / 365).toFixed(1)} years with no token on record`);
+  else if (v.age !== null && v.age >= 365) clauses.push(`it has run ${(v.age / 365).toFixed(1)} years with no token on record`);
+  if (peerMultiple >= 0.5) clauses.push(`live peers in ${p.category ?? 'its category'} trade near ${peerMultiple.toFixed(2)}x TVL`);
+  else if (peerMultiple <= 0.08) clauses.push(`live peers in ${p.category ?? 'its category'} trade near ${peerMultiple.toFixed(2)}x TVL, so the market pays little for this kind of protocol`);
+  if (clauses.length === 0) clauses.push(`its TVL, growth and age together land it here`);
+  return `Rank ${rank} of ${boardSize}: ${clauses.slice(0, 3).join('; ')}.`;
 }
 
 /** The ranked board: every watchlist slug, plus the early radar below the floor, strongest first. */
@@ -380,42 +541,54 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     .slice(0, EARLY_ROWS);
   for (const p of early) chosen.set(p.slug, p);
 
+  const book = peerBook(snapshot);
   const scored = [...chosen.values()].map((p) => {
-    const v = impliedValue(p, snapshot.as_of, model);
+    const v = impliedValue(p, snapshot.as_of, model, book);
     return { p, ...v };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  return scored.map((s, i) => ({
-    rank: i + 1,
-    slug: s.p.slug,
-    name: s.p.name,
-    category: s.p.category,
-    chains: s.p.chains,
-    tvl_usd: s.p.tvl_usd,
-    change_7d: s.p.change_7d,
-    mcap_usd: s.p.mcap_usd,
-    listed_at: s.p.listed_at,
-    gecko_id: s.p.gecko_id,
-    symbol: s.p.symbol,
-    token_status: 'pre-token',
-    age_days: s.age,
-    implied_value_usd: s.implied,
-    model: {
-      base_multiple: model.base_multiple,
-      growth_pct: s.growthPct,
-      growth_multiplier: round4(s.growthMult),
-      maturity_multiplier: round4(s.maturityMult),
-      breadth_multiplier: round4(s.breadthMult),
+  const sortedTvl = scored.map((s) => s.p.tvl_usd).sort((a, b) => a - b);
+  return scored.map((s, i) => {
+    const below = sortedTvl.filter((t) => t < s.p.tvl_usd).length;
+    const tvlPct = Math.floor((below / sortedTvl.length) * 100);
+    return {
+      rank: i + 1,
+      slug: s.p.slug,
+      name: s.p.name,
+      category: s.p.category,
+      chains: s.p.chains,
+      tvl_usd: s.p.tvl_usd,
+      change_7d: s.p.change_7d,
+      mcap_usd: s.p.mcap_usd,
+      listed_at: s.p.listed_at,
+      gecko_id: s.p.gecko_id,
+      symbol: s.p.symbol,
+      token_status: 'pre-token',
       age_days: s.age,
-    },
-    farm_steps: farmSteps(s.p, s.age).map(stepText),
-  }));
+      implied_value_usd: s.implied,
+      implied_lo_usd: s.impliedLo,
+      implied_hi_usd: s.impliedHi,
+      peer_clear_pct: s.peerClearPct,
+      peer_count: s.peerCount,
+      tvl_pct: tvlPct,
+      rank_reason: rankReason(s.p, i + 1, scored.length, tvlPct, s, s.peerMultiple),
+      model: {
+        peer_multiple: round4(s.peerMultiple),
+        growth_pct: s.growthPct,
+        growth_multiplier: round4(s.growthMult),
+        maturity_multiplier: round4(s.maturityMult),
+        breadth_multiplier: round4(s.breadthMult),
+        age_days: s.age,
+      },
+      farm_steps: farmSteps(s.p, s.age).map(stepText),
+    };
+  });
 }
 
 /** The live-token protocols, by market cap, for the dashboard's Live view. */
 export function liveRows(snapshot: Snapshot): LiveRow[] {
   return snapshot.protocols
-    .filter((p) => !isPreToken(p) && p.category !== 'CEX')
+    .filter((p) => p.mcap_usd !== null && p.category !== 'CEX')
     .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || b.tvl_usd - a.tvl_usd)
     .slice(0, LIVE_ROWS)
     .map((p) => ({
@@ -442,6 +615,13 @@ function radarRow(row: BoardRow): RadarRow {
     listed_at: row.listed_at,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
+    implied_lo_usd: row.implied_lo_usd,
+    implied_hi_usd: row.implied_hi_usd,
+    peer_clear_pct: row.peer_clear_pct,
+    peer_count: row.peer_count,
+    tvl_pct: row.tvl_pct,
+    rank_reason: row.rank_reason,
+    peer_multiple: row.model.peer_multiple,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     breadth_multiplier: row.model.breadth_multiplier,
@@ -453,12 +633,17 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
+  const book = peerBook(snapshot);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
     floor_usd: snapshot.floor_usd,
     model,
     model_version: MODEL_VERSION,
+    peer_multiple_global: round4(book.global.median),
+    peer_count: book.global.multiples.length,
+    peer_q25_global: round4(book.global.q25),
+    peer_q75_global: round4(book.global.q75),
     watchlist: snapshot.watchlist,
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
