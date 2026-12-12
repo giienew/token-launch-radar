@@ -1,4 +1,4 @@
-// Token Radar's model, version radar-3: one sealed snapshot in, one ranked board out.
+// Token Radar's model, version radar-4: one sealed snapshot in, one ranked board out.
 //
 // The board ranks protocols that record no token, strongest first. A protocol is
 // pre-token when its snapshot entry carries no market cap, no CoinGecko id and no
@@ -10,31 +10,34 @@
 // every protocol, no name ever special-cased:
 //
 //   peer multiple = the category's live-token peers' median mcap / TVL, shrunk
-//                   toward the global median (3 pseudo-peers) and clamped to
-//                   0.05 … 1.00, so a category with few peers borrows the market's
-//                   own average instead of trusting one outlier
-//   base      = tvl_usd x peer multiple//   growth    = clamp(change_7d, -60, +120) per cent; unknown growth counts as 0
+//                   toward the global median (3 pseudo-peers) in log space and
+//                   clamped to 0.05 … 1.00, so a category with few peers borrows
+//                   the market's own average instead of trusting one outlier
+//   base      = tvl_usd x peer multiple
+//   growth    = clamp(change_7d, -60, +120) per cent; unknown growth counts as 0
 //   growthMul = 1 + (growth / 100) x 0.5
 //   maturity  = 0.6 + min(age_days, 1095) / 1095 x 0.4   (age unknown: 365 days)
 //   breadth   = 1 + 0.02 x min(chains - 1, 5)            (one chain: 1.00, six or more: 1.10)
 //   implied   = max(1, round(base x growthMul x maturity x breadth))
 //
-// The peer multiple is the radar-3 change: radar-2 priced every launch at a flat
-// 0.25 x TVL, so a lending protocol and a bridge were valued as if the market
-// paid the same for both. The snapshot's own live rows say it does not: Dexs
-// peers trade near 0.32 x TVL, Lending near 0.15 x, Liquid Staking near 0.09 x.
-// Pricing each protocol against the peers its own category actually produced is
-// still the snapshot's figures and nothing else, and it is why two protocols
-// with the same TVL now rank differently — the market would value them
-// differently. The median is robust to the snapshot's wild outliers (one live
-// protocol's mcap is 400 x its TVL); the clamp and the shrinkage keep a thin
-// category honest. Nothing here predicts whether or when a token is issued.
+// The peer multiple prices each protocol against the peers its own category
+// actually produced: Dexs peers trade near 0.32 x TVL, Lending near 0.15 x,
+// Liquid Staking near 0.06 x, so two protocols with the same TVL rank the way
+// the market would price them. Radar-4 shrinks that multiple in log space,
+// because a multiple is a ratio: radar-3's arithmetic shrinkage let one live
+// peer at 2.97 x TVL price its whole category at 0.93 x, so the board's top
+// rows rested on a single small peer. In log space the same single peer prices
+// its category near 0.46 x — still a premium, no longer the whole story —
+// while a category with eleven peers barely moves. Nothing here predicts
+// whether or when a token is issued.
 //
-// Every row also carries what the detail view shows beside the point estimate:
-// an implied range from the peers' 25th and 75th percentile multiples, the share
-// of the category's live peers whose multiple clears this row's (peer odds), the
-// protocol's TVL percentile across the board (the size curve), and one sentence
-// saying which of its own figures put it at its rank.
+// Rank alone is not a decision, so every row also carries a conviction score
+// (size, peer evidence, range width, momentum, maturity — see convictionOf),
+// the data-quality flags behind it, an implied range from the peers' 25th and
+// 75th percentile multiples, peer odds, and one sentence saying which of its
+// own figures put it at its rank. The top six rows also carry a share of a
+// $1,000 farm budget, weighted by value and conviction and capped per protocol
+// and per category, so one category priced off one peer cannot take the budget.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -87,7 +90,10 @@ export const MODEL: ModelConstants = {
   breadth_max_chains: 5,
 };
 
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-4';
+
+/** The farm budget the top rows share, in dollars. */
+export const FARM_BUDGET_USD = 1000;
 
 /** Pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 200;
@@ -121,6 +127,11 @@ export interface BoardRow {
   peer_clear_pct: number;
   peer_count: number;
   tvl_pct: number;
+  conviction: number;
+  conviction_tier: 'High' | 'Medium' | 'Low';
+  conviction_parts: { size: number; evidence: number; range: number; momentum: number; maturity: number };
+  flags: string[];
+  allocation_usd: number;
   rank_reason: string;
   model: {
     peer_multiple: number;
@@ -150,6 +161,11 @@ export interface RadarRow {
   peer_clear_pct: number;
   peer_count: number;
   tvl_pct: number;
+  conviction: number;
+  conviction_tier: 'High' | 'Medium' | 'Low';
+  conviction_parts: { size: number; evidence: number; range: number; momentum: number; maturity: number };
+  flags: string[];
+  allocation_usd: number;
   rank_reason: string;
   peer_multiple: number;
   growth_multiplier: number;
@@ -179,6 +195,7 @@ export interface RadarData {
   peer_q75_global: number;
   watchlist: string[];
   watchlist_size: number;
+  farm_budget_usd: number;
   board_size: number;
   early_size: number;
   live_size: number;
@@ -277,20 +294,30 @@ export function peerBook(snapshot: Snapshot): { byCategory: Map<string, PeerSet>
   return { byCategory, global };
 }
 
-/** A category's multiple, shrunk toward the global median so thin categories borrow the market average. */
-export function peerMultiple(peers: PeerSet, global: PeerSet, model: ModelConstants): number {
-  const n = peers.multiples.length;
-  const shrunk = (n * peers.median + model.peer_shrink * global.median) / (n + model.peer_shrink);
+/**
+ * Shrink a ratio toward the global ratio in log space. A multiple is a ratio,
+ * so equal distances are equal factors, not equal differences: one peer at
+ * 2.97x against a 0.25x global median is a 12x outlier, and arithmetic
+ * shrinkage still leaves it pricing its category at 0.93x. Log shrinkage
+ * leaves it near 0.46x, while a well-populated category barely moves.
+ */
+function shrinkRatio(value: number, n: number, globalValue: number, model: ModelConstants): number {
+  const safe = Math.max(value, 1e-9);
+  const safeGlobal = Math.max(globalValue, 1e-9);
+  const shrunk = Math.exp((n * Math.log(safe) + model.peer_shrink * Math.log(safeGlobal)) / (n + model.peer_shrink));
   return Math.min(model.peer_multiple_cap, Math.max(model.peer_multiple_floor, shrunk));
+}
+
+/** A category's multiple, log-shrunk toward the global median so thin categories borrow the market average. */
+export function peerMultiple(peers: PeerSet, global: PeerSet, model: ModelConstants): number {
+  return shrinkRatio(peers.median, peers.multiples.length, global.median, model);
 }
 
 /** A category's quartile multiple, shrunk the same way, for the implied range. */
 function peerQuartile(peers: PeerSet, global: PeerSet, model: ModelConstants, which: 'q25' | 'q75'): number {
-  const n = peers.multiples.length;
   const q = which === 'q25' ? peers.q25 : peers.q75;
   const g = which === 'q25' ? global.q25 : global.q75;
-  const shrunk = (n * q + model.peer_shrink * g) / (n + model.peer_shrink);
-  return Math.min(model.peer_multiple_cap, Math.max(model.peer_multiple_floor, shrunk));
+  return shrinkRatio(q, peers.multiples.length, g, model);
 }
 
 /** The four multipliers and the implied value one protocol gets under `model`. */
@@ -313,7 +340,8 @@ export function impliedValue(
   age: number | null;
 } {
   const age = ageDays(asOf, protocol.listed_at);
-  const peers = book.byCategory.get(protocol.category ?? 'Other') ?? book.global;
+  const categoryPeers = book.byCategory.get(protocol.category ?? 'Other');
+  const peers = categoryPeers ?? book.global;
   const multiple = peerMultiple(peers, book.global, model);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, finite(protocol.change_7d, 0)));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
@@ -335,7 +363,9 @@ export function impliedValue(
   const clearPeers = peers.multiples.length >= 3 ? peers : book.global;
   const cleared = clearPeers.multiples.filter((m) => m >= multiple).length;
   const peerClearPct = clearPeers.multiples.length === 0 ? 50 : Math.round((cleared / clearPeers.multiples.length) * 100);
-  return { implied, impliedLo, impliedHi, peerMultiple: multiple, peerClearPct, peerCount: peers.multiples.length, growthPct, growthMult, maturityMult, breadthMult, age };
+  // peerCount is the category's own evidence: 0 when the category has no live
+  // peer and the global book priced the row, never the global count dressed up.
+  return { implied, impliedLo, impliedHi, peerMultiple: multiple, peerClearPct, peerCount: categoryPeers?.multiples.length ?? 0, growthPct, growthMult, maturityMult, breadthMult, age };
 }
 
 /** A name ending in a release marker is a pool of another protocol, not a launch of its own. */
@@ -363,6 +393,11 @@ export function stepText(step: FarmStep): string {
   if (s.length > 600) s = `${s.slice(0, 596)}...`;
   if (s.length < 20) s = `${s} Hold the position and check the protocol's own page.`;
   return s;
+}
+
+/** Whole dollars with commas, formatted by hand so every run writes the same bytes. */
+function fmtInt(n: number): string {
+  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
 function chainOf(p: SnapshotProtocol): string {
@@ -455,8 +490,36 @@ function weeklyActionFor(p: SnapshotProtocol): string {
   return `Make one qualifying action on ${name} each week, such as a deposit, a borrow, a swap or a vote, and never let the position sit empty for a full week.`;
 }
 
+/** The category's main way to lose money farming it, in one checkable sentence. */
+function riskFor(p: SnapshotProtocol): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
+    return `The risk on ${name} is liquidation: keep any borrow under a third of the supplied value and check the health factor before every weekly action.`;
+  }
+  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm') || c.includes('liquidity')) {
+    return `The risk on ${name} is impermanent loss plus pool contract risk: use its deepest pool, and withdraw if the pool's TVL halves.`;
+  }
+  if (c.includes('bridge')) {
+    return `The risk on ${name} is the bridge itself: cross with the farm amount only, never the whole wallet, and keep the source-chain transaction hash.`;
+  }
+  if (c.includes('staking') || c.includes('restak')) {
+    return `The risk on ${name} is lockup and slashing: read the unbonding period before staking, and never stake funds you may need inside it.`;
+  }
+  if (c.includes('perpetual') || c.includes('derivative')) {
+    return `The risk on ${name} is margin loss: keep each hedge small enough that a full liquidation costs less than a week of gas.`;
+  }
+  if (c.includes('curator') || c.includes('allocator')) {
+    return `The risk on ${name} is the vault under it: check which markets the vault lends into and who can change them before depositing.`;
+  }
+  if (c.includes('stable') || c.includes('rwa')) {
+    return `The risk on ${name} is the asset behind it: read what backs it and how redemption works before minting.`;
+  }
+  return `The risk on ${name} is contract and exit risk: confirm you can withdraw in one transaction, and test the exit with a small amount first.`;
+}
+
 /**
- * A protocol's farm plan: seven steps, each an action with a cost and a time.
+ * A protocol's farm plan: eight steps, each an action with a cost and a time.
  * Every step is derived from the protocol's own record (category, chains, TVL,
  * age), never from a hand-written list of names. The plan opens with checking
  * the protocol's own pages before any money moves, and closes with an unwind
@@ -498,9 +561,14 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '5 minutes a week',
     },
     {
-      text: 'Write the wallet, the dates and every transaction in a farm log, and note the unwind order — claim first, withdraw last — so you can exit without guessing.',
+      text: riskFor(p),
+      cost: 'nothing to check before depositing',
+      time: '10 minutes',
+    },
+    {
+      text: `Write the wallet, dates and transactions in a farm log with the kill trigger: exit if ${p.name}'s TVL falls under $${fmtInt(p.tvl_usd * 0.7)} (30% under the snapshot) or its 7-day change prints under -20% twice. Unwind order: claim first, withdraw last.`,
       cost: 'nothing but the log',
-      time: '5 minutes',
+      time: '5 minutes, checked weekly',
     },
   ];
 }
@@ -521,10 +589,92 @@ export function rankReason(
   else if (v.growthPct <= -10) clauses.push(`its 7-day fall of ${v.growthPct.toFixed(1)}% drags it to ${v.growthMult.toFixed(2)}x`);
   if (v.age !== null && v.age >= 730) clauses.push(`it has run ${(v.age / 365).toFixed(1)} years with no token on record`);
   else if (v.age !== null && v.age >= 365) clauses.push(`it has run ${(v.age / 365).toFixed(1)} years with no token on record`);
-  if (peerMultiple >= 0.5) clauses.push(`live peers in ${p.category ?? 'its category'} trade near ${peerMultiple.toFixed(2)}x TVL`);
-  else if (peerMultiple <= 0.08) clauses.push(`live peers in ${p.category ?? 'its category'} trade near ${peerMultiple.toFixed(2)}x TVL, so the market pays little for this kind of protocol`);
+  if (peerMultiple >= 0.4) clauses.push(`its category's shrunk peer multiple is ${peerMultiple.toFixed(2)}x TVL`);
+  else if (peerMultiple <= 0.08) clauses.push(`its category's shrunk peer multiple is ${peerMultiple.toFixed(2)}x TVL, so the market pays little for this kind of protocol`);
   if (clauses.length === 0) clauses.push(`its TVL, growth and age together land it here`);
   return `Rank ${rank} of ${boardSize}: ${clauses.slice(0, 3).join('; ')}.`;
+}
+
+/**
+ * Conviction, 0–100: how much weight a row's rank can bear. Size 25 (TVL
+ * percentile), peer evidence 25 (how many live peers priced it), range width
+ * 20 (bear-to-bull spread), momentum 15 (7-day change), maturity 15 (age on
+ * record). A row can rank first on value and still score Medium when one peer
+ * priced it — that gap is the point: rank says size, conviction says trust.
+ */
+export function convictionOf(input: {
+  tvlPct: number;
+  peerCount: number;
+  impliedLo: number;
+  impliedHi: number;
+  change7d: number | null;
+  age: number | null;
+}): { score: number; tier: 'High' | 'Medium' | 'Low'; parts: BoardRow['conviction_parts'] } {
+  const size = Math.round((input.tvlPct / 100) * 25);
+  const n = input.peerCount;
+  const evidence = n >= 8 ? 25 : n >= 5 ? 20 : n >= 3 ? 15 : n === 2 ? 9 : n === 1 ? 5 : 3;
+  const width = input.impliedHi / Math.max(1, input.impliedLo);
+  const range = width <= 2 ? 20 : width <= 4 ? 15 : width <= 8 ? 8 : 4;
+  const g = input.change7d;
+  const momentum = g === null ? 7 : g >= 0 ? 15 : g >= -10 ? 10 : g >= -25 ? 5 : 2;
+  const a = input.age;
+  const maturity = a === null ? 4 : a >= 730 ? 15 : a >= 365 ? 12 : a >= 180 ? 8 : 5;
+  const parts = { size, evidence, range, momentum, maturity };
+  const score = size + evidence + range + momentum + maturity;
+  return { score, tier: score >= 70 ? 'High' : score >= 50 ? 'Medium' : 'Low', parts };
+}
+
+/** What a reader should distrust about a row, from its own record. */
+export function flagsOf(p: SnapshotProtocol, peerCount: number, impliedLo: number, impliedHi: number, age: number | null): string[] {
+  const flags: string[] = [];
+  if (peerCount === 0) flags.push('no live peer in its category — priced at the global median');
+  else if (peerCount === 1) flags.push('only 1 live peer in its category — the multiple is mostly shrinkage');
+  else if (peerCount === 2) flags.push('only 2 live peers in its category — thin peer evidence');
+  if (impliedHi / Math.max(1, impliedLo) > 8) flags.push('bear-to-bull range wider than 8x — the point estimate is soft');
+  if (p.change_7d === null) flags.push('7-day change unreported — growth counts as 0');
+  else if (p.change_7d <= -10) flags.push(`TVL falling: ${p.change_7d.toFixed(1)}% in 7 days`);
+  if (age === null) flags.push('listing date unknown — age counts as 365 days');
+  else if (age < 180) flags.push(`young: ${age} days on record, under one qualifying season`);
+  if (p.chains.length <= 1) flags.push('single chain — no breadth, one chain\'s risk');
+  return flags.slice(0, 4);
+}
+
+/**
+ * Shares of the farm budget for the top rows: weight by sqrt(implied value)
+ * times conviction, then cap any protocol at 30% and any category at 40%,
+ * renormalising until the caps hold. The board's top is one category priced
+ * off thin evidence, so an uncapped budget would be one bet wearing six names.
+ * Dollars are whole, largest-remainder rounded to sum to the budget exactly.
+ */
+export function allocationOf(rows: { slug: string; category: string | null; implied: number; conviction: number }[]): Map<string, number> {
+  const top = rows.slice(0, 6);
+  const weights = new Map(top.map((r) => [r.slug, Math.sqrt(r.implied) * r.conviction]));
+  for (let iter = 0; iter < 60; iter++) {
+    const total = [...weights.values()].reduce((a, b) => a + b, 0);
+    for (const [slug, w] of weights) weights.set(slug, w / total);
+    const byCategory = new Map<string, number>();
+    for (const r of top) byCategory.set(r.category ?? 'Other', (byCategory.get(r.category ?? 'Other') ?? 0) + weights.get(r.slug)!);
+    let changed = false;
+    for (const r of top) {
+      let w = weights.get(r.slug)!;
+      const catShare = byCategory.get(r.category ?? 'Other')!;
+      if (catShare > 0.4) { w *= 0.4 / catShare; changed = true; }
+      if (w > 0.3) { w = 0.3; changed = true; }
+      weights.set(r.slug, w);
+    }
+    if (!changed) break;
+  }
+  const total = [...weights.values()].reduce((a, b) => a + b, 0);
+  const exact = top.map((r) => ({ slug: r.slug, dollars: (weights.get(r.slug)! / total) * FARM_BUDGET_USD }));
+  const dollars = new Map(exact.map((e) => [e.slug, Math.floor(e.dollars)]));
+  let remainder = FARM_BUDGET_USD - [...dollars.values()].reduce((a, b) => a + b, 0);
+  const byFraction = exact.slice().sort((a, b) => (b.dollars % 1) - (a.dollars % 1) || (a.slug < b.slug ? -1 : 1));
+  for (const e of byFraction) {
+    if (remainder <= 0) break;
+    dollars.set(e.slug, dollars.get(e.slug)! + 1);
+    remainder--;
+  }
+  return dollars;
 }
 
 /** The ranked board: every watchlist slug, plus the early radar below the floor, strongest first. */
@@ -548,9 +698,23 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   const sortedTvl = scored.map((s) => s.p.tvl_usd).sort((a, b) => a - b);
-  return scored.map((s, i) => {
+  const enriched = scored.map((s) => {
     const below = sortedTvl.filter((t) => t < s.p.tvl_usd).length;
     const tvlPct = Math.floor((below / sortedTvl.length) * 100);
+    const conviction = convictionOf({
+      tvlPct,
+      peerCount: s.peerCount,
+      impliedLo: s.impliedLo,
+      impliedHi: s.impliedHi,
+      change7d: s.p.change_7d,
+      age: s.age,
+    });
+    return { s, tvlPct, conviction, flags: flagsOf(s.p, s.peerCount, s.impliedLo, s.impliedHi, s.age) };
+  });
+  const allocation = allocationOf(
+    enriched.map((e) => ({ slug: e.s.p.slug, category: e.s.p.category, implied: e.s.implied, conviction: e.conviction.score })),
+  );
+  return enriched.map(({ s, tvlPct, conviction, flags }, i) => {
     return {
       rank: i + 1,
       slug: s.p.slug,
@@ -571,6 +735,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       peer_clear_pct: s.peerClearPct,
       peer_count: s.peerCount,
       tvl_pct: tvlPct,
+      conviction: conviction.score,
+      conviction_tier: conviction.tier,
+      conviction_parts: conviction.parts,
+      flags,
+      allocation_usd: allocation.get(s.p.slug) ?? 0,
       rank_reason: rankReason(s.p, i + 1, scored.length, tvlPct, s, s.peerMultiple),
       model: {
         peer_multiple: round4(s.peerMultiple),
@@ -620,6 +789,11 @@ function radarRow(row: BoardRow): RadarRow {
     peer_clear_pct: row.peer_clear_pct,
     peer_count: row.peer_count,
     tvl_pct: row.tvl_pct,
+    conviction: row.conviction,
+    conviction_tier: row.conviction_tier,
+    conviction_parts: row.conviction_parts,
+    flags: row.flags,
+    allocation_usd: row.allocation_usd,
     rank_reason: row.rank_reason,
     peer_multiple: row.model.peer_multiple,
     growth_multiplier: row.model.growth_multiplier,
@@ -646,6 +820,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     peer_q75_global: round4(book.global.q75),
     watchlist: snapshot.watchlist,
     watchlist_size: snapshot.watchlist.length,
+    farm_budget_usd: FARM_BUDGET_USD,
     board_size: board.length,
     early_size: early,
     live_size: live.length,

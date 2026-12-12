@@ -78,12 +78,57 @@ a { color: var(--amber); }
 .top3-value { display: block; font-family: var(--font-num); font-size: 19px; font-weight: 700; color: var(--amber); margin-top: 2px; }
 .top3-facts { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
 .top3-reason { display: block; font-size: 12px; color: var(--ink); margin-top: 6px; border-top: 1px solid var(--border); padding-top: 6px; }
+.top3-conviction { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.pill { display: inline-block; font-size: 11px; font-weight: 650; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.pill-high { color: var(--teal); border-color: var(--teal); }
+.pill-medium { color: var(--amber); border-color: var(--amber-dim); }
+.pill-low { color: var(--red); border-color: var(--red); }
+
+.alloc { margin-top: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+.alloc-head { display: flex; justify-content: space-between; gap: 20px; align-items: baseline; flex-wrap: wrap; }
+.alloc-head p { color: var(--muted); font-size: 12.5px; max-width: 58ch; }
+.alloc-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-top: 12px; }
+.alloc-card { display: block; text-align: left; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.alloc-card:hover { border-color: var(--amber-dim); }
+.alloc-name { display: block; font-weight: 650; font-size: 13px; }
+.alloc-amt { display: block; font-size: 20px; font-weight: 700; color: var(--amber); margin-top: 2px; }
+.alloc-bar { display: block; height: 6px; border-radius: 3px; background: var(--border); margin-top: 6px; }
+.alloc-bar i { display: block; height: 6px; border-radius: 3px; background: var(--amber); }
+.alloc-facts { display: block; font-size: 11.5px; color: var(--muted); margin-top: 6px; }
 
 /* Screenshot scenes: the detail shot frames the detail panel alone, the
    filtered shot frames the filtered table. The live page is unchanged. */
-body.shot-board .lede p, body.shot-board .model-note, body.shot-board .top3-label { display: none; }
-body.shot-detail .lede, body.shot-detail .model, body.shot-detail .top3, body.shot-detail .controls, body.shot-detail table.board { display: none; }
-body.shot-filtered .lede, body.shot-filtered .model, body.shot-filtered .top3 { display: none; }
+body.shot-board .lede p, body.shot-board .model-note, body.shot-board .top3-label, body.shot-board .alloc-head p { display: none; }
+body.shot-board .shell { padding-top: 14px; }
+body.shot-board .lede { margin-top: 12px; }
+body.shot-board h1 { font-size: 23px; }
+body.shot-board .fact { padding: 8px 12px; }
+body.shot-board .fact b { font-size: 16px; }
+body.shot-board .model { margin-top: 10px; padding: 10px 14px; }
+body.shot-board .factors { margin-top: 8px; }
+body.shot-board .factor { padding: 7px 10px; }
+body.shot-board .top3 { margin-top: 10px; }
+body.shot-board .top3-card { padding: 9px 12px; }
+body.shot-board .top3-reason { margin-top: 4px; padding-top: 4px; }
+body.shot-board .alloc { margin-top: 10px; padding: 10px 14px; }
+body.shot-board .alloc-grid { margin-top: 8px; }
+body.shot-board .alloc-card { padding: 8px 10px; }
+body.shot-board .alloc-amt { font-size: 17px; }
+body.shot-board .controls { margin-top: 12px; }
+body.shot-board .facts { gap: 8px; }
+body.shot-board .fact { padding: 6px 12px; }
+body.shot-board .alloc-facts { font-size: 11px; }
+body.shot-board .field input, body.shot-board .field select { padding: 6px 10px; }
+body.shot-board .tabs button { padding: 6px 14px; }
+body.shot-board table.board caption { display: none; }
+body.shot-board table.board { margin-top: 10px; }
+body.shot-board .board th, body.shot-board .board td { padding: 6px 10px; }
+body.shot-detail .lede, body.shot-detail .model, body.shot-detail .top3, body.shot-detail .alloc, body.shot-detail .controls, body.shot-detail table.board, body.shot-detail .top, body.shot-detail .note { display: none; }
+body.shot-detail .shell { padding-top: 14px; }
+body.shot-detail .detail { margin-top: 0; padding: 14px 18px; }
+body.shot-detail .math, body.shot-detail .range, body.shot-detail .conviction, body.shot-detail .kill { margin-top: 10px; }
+body.shot-detail .peers { margin-top: 12px; }
+body.shot-filtered .lede, body.shot-filtered .model, body.shot-filtered .top3, body.shot-filtered .alloc { display: none; }
 
 .controls { margin-top: 24px; display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap; }
 .field label, .field .sub { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
@@ -142,11 +187,32 @@ table.peers-table { width: 100%; border-collapse: collapse; background: var(--su
 .peers-table th, .peers-table td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border); }
 .peers-table th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .peers-table td.name b { font-weight: 650; }
+.scenarios { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
+.scenarios div { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+.scenarios div.base { border-color: var(--amber-dim); }
+.scenarios span { display: block; font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.scenarios b { font-size: 17px; }
+.scenarios div.base b { color: var(--amber); }
+.conviction { margin-top: 16px; background: var(--surface-2); border-radius: 8px; padding: 12px 14px; }
+.conviction-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.alloc-note { font-size: 12.5px; color: var(--amber); }
+.conviction-parts { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-top: 10px; }
+.conviction-parts span:first-child { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.conviction-parts .bar { display: block; margin-top: 0; }
+.flags { margin: 10px 0 0; padding-left: 18px; color: var(--amber); font-size: 13px; }
+.noflags { margin-top: 10px; color: var(--teal); font-size: 13px; }
+.kill { margin-top: 16px; border: 1px solid var(--border); border-left: 3px solid var(--red); border-radius: 0 8px 8px 0; padding: 12px 14px; }
+.kill ul { margin: 8px 0 0; padding-left: 18px; color: var(--ink); font-size: 13.5px; }
+.kill li { margin-bottom: 5px; }
+.farm-total { margin-top: 8px; font-size: 13.5px; color: var(--amber); background: var(--surface-2); border-radius: 8px; padding: 10px 12px; }
 
 @media (max-width: 760px) {
   .lede { grid-template-columns: 1fr; }
   .math { grid-template-columns: 1fr 1fr; }
   .factors { grid-template-columns: 1fr 1fr; }
   .top3-cards { grid-template-columns: 1fr; }
+  .alloc-grid { grid-template-columns: 1fr 1fr; }
+  .conviction-parts { grid-template-columns: 1fr 1fr; }
+  .scenarios { grid-template-columns: 1fr; }
   .field input { min-width: 0; width: 100%; }
 }
